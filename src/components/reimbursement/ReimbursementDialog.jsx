@@ -15,6 +15,7 @@ import { toast } from '@/components/ui/use-toast';
 import {
   REIMBURSEMENT_VEHICLES,
   DEFAULT_MILEAGE,
+  REIMBURSEMENT_RATES_KEY,
   getReimbursementMonths,
   monthKeyToLabel,
   getDefaultRate,
@@ -23,6 +24,8 @@ import {
   downloadReimbursementCSV,
   downloadReimbursementPDF,
 } from '@/utils/reimbursement';
+
+const EMPTY_OVERRIDES = {};
 
 export default function ReimbursementDialog({ open, onOpenChange }) {
   const { user } = useAuth();
@@ -57,6 +60,17 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
     enabled: open,
   });
 
+  const { data: rateSetting } = useQuery({
+    queryKey: ['reimbursement-rates-setting'],
+    queryFn: async () => {
+      const s = await base44.entities.Setting.filter({ key: REIMBURSEMENT_RATES_KEY }).catch(() => []);
+      if (!s.length) return { id: null, data: {} };
+      try { return { id: s[0].id, data: JSON.parse(s[0].value) || {} }; } catch { return { id: s[0].id, data: {} }; }
+    },
+    enabled: open,
+  });
+  const overrides = rateSetting?.data || EMPTY_OVERRIDES;
+
   const loading = loadingTrips || loadingRecords;
 
   // One row per vehicle. Paid rows use the frozen stored values; unpaid rows
@@ -79,9 +93,14 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
         };
       }
       const edit = edits[selectedMonth]?.[name] || {};
+      const monthOverride = overrides[selectedMonth] || {};
       const distance = distanceTotals[name] || 0;
-      const rate = edit.rate != null ? edit.rate : getDefaultRate(selectedMonth, fuelPrices);
-      const mileage = edit.mileage != null ? edit.mileage : DEFAULT_MILEAGE;
+      const rate = edit.rate != null
+        ? edit.rate
+        : (monthOverride.rate != null ? monthOverride.rate : getDefaultRate(selectedMonth, fuelPrices));
+      const mileage = edit.mileage != null
+        ? edit.mileage
+        : (monthOverride.mileage != null ? monthOverride.mileage : DEFAULT_MILEAGE);
       return {
         vehicleName: name,
         vehicleId: vehicle?.id || '',
@@ -93,7 +112,7 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
         amount: computeAmount(distance, rate, mileage),
       };
     });
-  }, [trips, vehicles, records, edits, selectedMonth, fuelPrices]);
+  }, [trips, vehicles, records, edits, selectedMonth, fuelPrices, overrides]);
 
   const total = rows.reduce((sum, r) => sum + r.amount, 0);
   const paidCountFor = (mk) => records.filter((r) => r.month_key === mk).length;
@@ -106,6 +125,27 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
         [vehicleName]: { ...(prev[selectedMonth]?.[vehicleName] || {}), [field]: value },
       },
     }));
+  };
+
+  // Persist the edited monthly rate/mileage so the report shows the same values.
+  const persistMonthValues = async (monthKey, patch) => {
+    const existing = rateSetting?.data || {};
+    const next = { ...existing, [monthKey]: { ...(existing[monthKey] || {}), ...patch } };
+    try {
+      if (rateSetting?.id) {
+        await base44.entities.Setting.update(rateSetting.id, { value: JSON.stringify(next) });
+      } else {
+        await base44.entities.Setting.create({
+          key: REIMBURSEMENT_RATES_KEY,
+          value: JSON.stringify(next),
+          category: 'trip',
+          description: 'Edited monthly fuel rate and mileage used in reimbursement reports',
+        });
+      }
+      queryClient.invalidateQueries({ queryKey: ['reimbursement-rates-setting'] });
+    } catch {
+      toast({ title: 'Could not save the monthly rate', variant: 'destructive' });
+    }
   };
 
   // Marking paid freezes distance, rate, mileage and amount into a stored
@@ -224,6 +264,7 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
                             min="0"
                             value={row.rate}
                             onChange={(e) => setEdit(row.vehicleName, 'rate', parseFloat(e.target.value) || 0)}
+                            onBlur={(e) => persistMonthValues(selectedMonth, { rate: parseFloat(e.target.value) || 0 })}
                             className="h-8 w-20 text-right bg-card ml-auto"
                           />
                         )}
@@ -238,6 +279,7 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
                             min="0"
                             value={row.mileage}
                             onChange={(e) => setEdit(row.vehicleName, 'mileage', parseFloat(e.target.value) || 0)}
+                            onBlur={(e) => persistMonthValues(selectedMonth, { mileage: parseFloat(e.target.value) || 0 })}
                             className="h-8 w-20 text-right bg-card ml-auto"
                           />
                         )}

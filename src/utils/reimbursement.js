@@ -8,6 +8,9 @@ export const REIMBURSEMENT_VEHICLES = ["Binil's Deepal S05", "Joemon's Deepal S0
 export const DEFAULT_MILEAGE = 14; // km/L
 export const REIMBURSEMENT_START_MONTH = '2026-08'; // August 2026 onwards
 
+// Setting key holding monthly rate/mileage edits made in the reimbursement dialog.
+export const REIMBURSEMENT_RATES_KEY = 'reimbursement_rates';
+
 const TZ = 240; // Asia/Dubai (UTC+4)
 
 // UAE Special 95 monthly rates (AED/L) for months before the currently stored
