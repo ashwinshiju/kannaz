@@ -6,15 +6,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Info } from 'lucide-react';
 import {
   DEFAULT_MILEAGE,
-  REIMBURSEMENT_RATES_KEY,
   getReimbursementMonths,
   monthKeyToLabel,
   getDefaultRate,
   getMonthVehicleDistance,
   computeAmount,
 } from '@/utils/reimbursement';
-
-const EMPTY_OVERRIDES = {};
 
 // View-only reimbursement summary for ALL vehicles, by month.
 // No paid status, no editing — amounts use the month's Special 95 rate and
@@ -33,15 +30,6 @@ export default function ReimbursementView({ trips, vehicles, isLoadingTrips }) {
       const s = await base44.entities.Setting.filter({ key: 'fuel_prices' }).catch(() => []);
       if (!s.length) return null;
       try { return JSON.parse(s[0].value); } catch { return null; }
-    },
-  });
-
-  const { data: rateOverrides = EMPTY_OVERRIDES } = useQuery({
-    queryKey: ['reimbursement-rates-setting'],
-    queryFn: async () => {
-      const s = await base44.entities.Setting.filter({ key: REIMBURSEMENT_RATES_KEY }).catch(() => []);
-      if (!s.length) return {};
-      try { return JSON.parse(s[0].value) || {}; } catch { return {}; }
     },
   });
 
@@ -65,19 +53,17 @@ export default function ReimbursementView({ trips, vehicles, isLoadingTrips }) {
           };
         }
         const distance = distanceTotals[name] || 0;
-        const monthOverride = rateOverrides[selectedMonth] || {};
-        const rate = monthOverride.rate != null ? monthOverride.rate : getDefaultRate(selectedMonth, fuelPrices);
-        const mileage = monthOverride.mileage != null ? monthOverride.mileage : DEFAULT_MILEAGE;
+        const rate = getDefaultRate(selectedMonth, fuelPrices);
         return {
           vehicleName: name,
           distance,
           rate,
-          mileage,
-          amount: computeAmount(distance, rate, mileage),
+          mileage: DEFAULT_MILEAGE,
+          amount: computeAmount(distance, rate, DEFAULT_MILEAGE),
         };
       })
       .sort((a, b) => b.amount - a.amount);
-  }, [trips, vehicleNames, records, selectedMonth, fuelPrices, rateOverrides]);
+  }, [trips, vehicleNames, records, selectedMonth, fuelPrices]);
 
   const total = rows.reduce((sum, r) => sum + r.amount, 0);
   const loading = isLoadingTrips || loadingRecords;
