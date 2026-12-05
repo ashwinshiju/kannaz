@@ -24,6 +24,15 @@ import {
   downloadReimbursementPDF,
 } from '@/utils/reimbursement';
 
+// Serializes rate-override and paid-status writes so a quick edit followed by
+// ticking "paid" cannot create two records for the same month and vehicle.
+let writeQueue = Promise.resolve();
+const enqueueWrite = (task) => {
+  const next = writeQueue.then(task).catch(() => {});
+  writeQueue = next;
+  return next;
+};
+
 export default function ReimbursementDialog({ open, onOpenChange }) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -66,7 +75,7 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
     return REIMBURSEMENT_VEHICLES.map((name) => {
       const vehicle = vehicles.find((v) => v.name === name);
       const rec = records.find((r) => r.month_key === selectedMonth && r.vehicle_name === name);
-      if (rec) {
+      if (rec && rec.is_paid !== false) {
         return {
           vehicleName: name,
           vehicleId: vehicle?.id || rec.vehicle_id,
@@ -80,13 +89,17 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
       }
       const edit = edits[selectedMonth]?.[name] || {};
       const distance = distanceTotals[name] || 0;
-      const rate = edit.rate != null ? edit.rate : getDefaultRate(selectedMonth, fuelPrices);
-      const mileage = edit.mileage != null ? edit.mileage : DEFAULT_MILEAGE;
+      const rate = edit.rate != null
+        ? edit.rate
+        : (rec?.rate != null ? Number(rec.rate) : getDefaultRate(selectedMonth, fuelPrices));
+      const mileage = edit.mileage != null
+        ? edit.mileage
+        : (rec?.mileage != null ? Number(rec.mileage) : DEFAULT_MILEAGE);
       return {
         vehicleName: name,
         vehicleId: vehicle?.id || '',
         paid: false,
-        recordId: null,
+        recordId: rec?.id || null,
         distance,
         rate,
         mileage,
@@ -96,7 +109,7 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
   }, [trips, vehicles, records, edits, selectedMonth, fuelPrices]);
 
   const total = rows.reduce((sum, r) => sum + r.amount, 0);
-  const paidCountFor = (mk) => records.filter((r) => r.month_key === mk).length;
+  const paidCountFor = (mk) => records.filter((r) => r.month_key === mk && r.is_paid !== false).length;
 
   const setEdit = (vehicleName, field, value) => {
     setEdits((prev) => ({
@@ -108,42 +121,98 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
     }));
   };
 
-  // Marking paid freezes distance, rate, mileage and amount into a stored
-  // record; unmarking removes the record so values recalculate live.
-  const handlePaidChange = async (row, checked) => {
-    setToggling(true);
-    try {
-      if (checked) {
-        await base44.entities.ReimbursementRecord.create({
+  // Persist an edited rate/mileage for the selected month only, so the
+  // Monthly report uses it for that month and leaves other months untouched.
+  const saveOverride = (row, rate, mileage) => {
+    if (row.paid) return;
+    enqueueWrite(async () => {
+      try {
+        const existing = row.recordId
+          ? { id: row.recordId }
+          : (await base44.entities.ReimbursementRecord.filter({
+              month_key: selectedMonth,
+              vehicle_name: row.vehicleName,
+            }))[0];
+        const payload = {
           vehicle_id: row.vehicleId || '',
           vehicle_name: row.vehicleName,
           month_key: selectedMonth,
           month_label: monthKeyToLabel(selectedMonth),
           distance_km: Number(row.distance.toFixed(1)),
-          rate: row.rate,
-          mileage: row.mileage,
-          amount: Number(row.amount.toFixed(2)),
-          is_paid: true,
-          paid_at: new Date().toISOString(),
-          paid_by: user?.full_name || user?.email || '',
-        });
-        toast({
-          title: 'Marked as paid',
-          description: `${row.vehicleName} — ${monthKeyToLabel(selectedMonth)} amount frozen at AED ${row.amount.toFixed(2)}.`,
-        });
-      } else if (row.recordId) {
-        await base44.entities.ReimbursementRecord.delete(row.recordId);
-        toast({
-          title: 'Marked as unpaid',
-          description: 'The amount will be recalculated from live trip data.',
-        });
+          rate: Number(rate) || 0,
+          mileage: Number(mileage) || 0,
+          amount: Number(computeAmount(row.distance, rate, mileage).toFixed(2)),
+          is_paid: false,
+        };
+        if (existing?.id) {
+          await base44.entities.ReimbursementRecord.update(existing.id, payload);
+        } else {
+          await base44.entities.ReimbursementRecord.create(payload);
+        }
+        queryClient.invalidateQueries({ queryKey: ['reimbursement-records'] });
+      } catch {
+        toast({ title: 'Could not save rate', variant: 'destructive' });
       }
-      queryClient.invalidateQueries({ queryKey: ['reimbursement-records'] });
-    } catch {
-      toast({ title: 'Could not update paid status', variant: 'destructive' });
-    } finally {
-      setToggling(false);
-    }
+    });
+  };
+
+  // Marking paid freezes distance, rate, mileage and amount into a stored
+  // record; unmarking keeps the month's edited rate but recalculates live.
+  const handlePaidChange = (row, checked) => {
+    setToggling(true);
+    enqueueWrite(async () => {
+      try {
+        const existing = row.recordId
+          ? { id: row.recordId }
+          : (await base44.entities.ReimbursementRecord.filter({
+              month_key: selectedMonth,
+              vehicle_name: row.vehicleName,
+            }))[0];
+        if (checked) {
+          const payload = {
+            vehicle_id: row.vehicleId || '',
+            vehicle_name: row.vehicleName,
+            month_key: selectedMonth,
+            month_label: monthKeyToLabel(selectedMonth),
+            distance_km: Number(row.distance.toFixed(1)),
+            rate: row.rate,
+            mileage: row.mileage,
+            amount: Number(row.amount.toFixed(2)),
+            is_paid: true,
+            paid_at: new Date().toISOString(),
+            paid_by: user?.full_name || user?.email || '',
+          };
+          if (existing?.id) {
+            await base44.entities.ReimbursementRecord.update(existing.id, payload);
+          } else {
+            await base44.entities.ReimbursementRecord.create(payload);
+          }
+          toast({
+            title: 'Marked as paid',
+            description: `${row.vehicleName} — ${monthKeyToLabel(selectedMonth)} amount frozen at AED ${row.amount.toFixed(2)}.`,
+          });
+        } else if (existing?.id) {
+          await base44.entities.ReimbursementRecord.update(existing.id, {
+            is_paid: false,
+            paid_at: '',
+            paid_by: '',
+            distance_km: Number(row.distance.toFixed(1)),
+            rate: row.rate,
+            mileage: row.mileage,
+            amount: Number(row.amount.toFixed(2)),
+          });
+          toast({
+            title: 'Marked as unpaid',
+            description: 'The amount will be recalculated from live trip data.',
+          });
+        }
+        queryClient.invalidateQueries({ queryKey: ['reimbursement-records'] });
+      } catch {
+        toast({ title: 'Could not update paid status', variant: 'destructive' });
+      } finally {
+        setToggling(false);
+      }
+    });
   };
 
   return (
@@ -224,6 +293,7 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
                             min="0"
                             value={row.rate}
                             onChange={(e) => setEdit(row.vehicleName, 'rate', parseFloat(e.target.value) || 0)}
+                            onBlur={() => saveOverride(row, row.rate, row.mileage)}
                             className="h-8 w-20 text-right bg-card ml-auto"
                           />
                         )}
@@ -238,6 +308,7 @@ export default function ReimbursementDialog({ open, onOpenChange }) {
                             min="0"
                             value={row.mileage}
                             onChange={(e) => setEdit(row.vehicleName, 'mileage', parseFloat(e.target.value) || 0)}
+                            onBlur={() => saveOverride(row, row.rate, row.mileage)}
                             className="h-8 w-20 text-right bg-card ml-auto"
                           />
                         )}

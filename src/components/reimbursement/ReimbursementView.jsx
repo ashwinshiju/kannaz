@@ -43,7 +43,9 @@ export default function ReimbursementView({ trips, vehicles, isLoadingTrips }) {
     return vehicleNames
       .map((name) => {
         const rec = records.find((r) => r.month_key === selectedMonth && r.vehicle_name === name);
-        if (rec) {
+        // Paid months show the frozen amount; an unpaid record only carries the
+        // rate/mileage edited for this month, with distance still live.
+        if (rec && rec.is_paid !== false) {
           return {
             vehicleName: name,
             distance: Number(rec.distance_km) || 0,
@@ -53,13 +55,14 @@ export default function ReimbursementView({ trips, vehicles, isLoadingTrips }) {
           };
         }
         const distance = distanceTotals[name] || 0;
-        const rate = getDefaultRate(selectedMonth, fuelPrices);
+        const rate = rec?.rate != null ? Number(rec.rate) : getDefaultRate(selectedMonth, fuelPrices);
+        const mileage = rec?.mileage != null ? Number(rec.mileage) : DEFAULT_MILEAGE;
         return {
           vehicleName: name,
           distance,
           rate,
-          mileage: DEFAULT_MILEAGE,
-          amount: computeAmount(distance, rate, DEFAULT_MILEAGE),
+          mileage,
+          amount: computeAmount(distance, rate, mileage),
         };
       })
       .sort((a, b) => b.amount - a.amount);
